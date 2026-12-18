@@ -138,6 +138,7 @@ export default function Home() {
   const [projects, setProjects] = useStoredState<Project[]>("projects", []);
   const [activeProjectId, setActiveProjectId] = useStoredState<string | null>("active-project", null);
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [projectError, setProjectError] = useState("");
   const [projectName, setProjectName] = useState("");
   const [projectDirectory, setProjectDirectory] = useState<{ uri: string; termuxPath: string; displayName: string } | null>(null);
   const activeProject = projects.find(project => project.id === activeProjectId) ?? null;
@@ -298,17 +299,35 @@ export default function Home() {
   const shellQuote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
 
   const chooseProjectDirectory = async () => {
+    setProjectError("");
     try { setProjectDirectory(await pickProjectDirectory()); }
-    catch (error) { addWorkspaceEvent(error instanceof Error ? error.message : "Výběr složky selhal."); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : "Výběr složky selhal.";
+      setProjectError(message); addWorkspaceEvent(message);
+    }
   };
 
   const createProject = async () => {
     const name = projectName.trim();
-    if (!name || !projectDirectory || !projectDirectory.termuxPath) { addWorkspaceEvent("Projekt: zadej název a vyber složku v Interním úložišti."); return; }
-    const result = await runTermuxCommand(`test -d ${shellQuote(projectDirectory.termuxPath)} && mkdir -p ${shellQuote(`${projectDirectory.termuxPath}/.agentvr`)} && printf '%s\\n' ${shellQuote(JSON.stringify({ name, createdAt: new Date().toISOString() }))} > ${shellQuote(`${projectDirectory.termuxPath}/.agentvr/project.json`)}`);
-    if (!result.ok) { addWorkspaceEvent(`Projekt nelze připravit v Termuxu: ${result.stderr ?? result.reason ?? "příkaz selhal"}`); return; }
-    const project: Project = { id: crypto.randomUUID(), name, uri: projectDirectory.uri, termuxPath: projectDirectory.termuxPath, agentClis: [], createdAt: new Date().toISOString() };
-    setProjects(current => [...current, project]); setActiveProjectId(project.id); setProjectName(""); setProjectDirectory(null); setProjectDialogOpen(false); setActiveAgent(0);
+    if (!name || !projectDirectory || !projectDirectory.termuxPath) {
+      const message = "Projekt: zadej název a vyber složku v Interním úložišti.";
+      setProjectError(message); addWorkspaceEvent(message); return;
+    }
+    setProjectError("");
+    try {
+      const result = await runTermuxCommand(`test -d ${shellQuote(projectDirectory.termuxPath)} && mkdir -p ${shellQuote(`${projectDirectory.termuxPath}/.agentvr`)} && printf '%s\\n' ${shellQuote(JSON.stringify({ name, createdAt: new Date().toISOString() }))} > ${shellQuote(`${projectDirectory.termuxPath}/.agentvr/project.json`)}`);
+      if (!result.ok) {
+        const detail = result.stderr?.trim() || result.reason || "příkaz selhal";
+        const message = `Projekt nelze připravit v Termuxu: ${detail}`;
+        setProjectError(message); addWorkspaceEvent(message); return;
+      }
+      const project: Project = { id: crypto.randomUUID(), name, uri: projectDirectory.uri, termuxPath: projectDirectory.termuxPath, agentClis: [], createdAt: new Date().toISOString() };
+      setProjects(current => [...current, project]); setActiveProjectId(project.id); setProjectName(""); setProjectDirectory(null); setProjectError(""); setProjectDialogOpen(false); setActiveAgent(0);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "neznámá chyba";
+      const message = `Projekt nelze vytvořit: ${detail}`;
+      setProjectError(message); addWorkspaceEvent(message);
+    }
   };
 
   const toggleProjectAgent = (cli: string) => {
@@ -501,7 +520,7 @@ export default function Home() {
       <div className="welcome-row"><div><p className="eyebrow">{now.toLocaleDateString("cs-CZ", { weekday: "long" }).toUpperCase()}</p><h1>Pracovní plocha agentů</h1><p className="lead">Řiď své AI agenty z jednoho místa.</p></div><div className="quick-actions"><button {...actionProps("B06", "sessions.create")} className="primary-button" onClick={() => void createWorkspaceSession()} disabled={!activeProject}><Plus size={16} /> Nová relace</button></div></div>
 
       <div className="project-bar"><label>Aktivní projekt</label><select value={activeProjectId ?? ""} onChange={event => { setActiveProjectId(event.target.value || null); setActiveAgent(0); }}><option value="">Vyber nebo vytvoř projekt…</option>{projects.map(project => <option value={project.id} key={project.id}>{project.name} · {project.termuxPath}</option>)}</select><button className="primary-button" onClick={() => setProjectDialogOpen(value => !value)}><Plus size={15} /> Nový projekt</button>{activeProject && <small>{activeProject.termuxPath} · {activeProject.agentClis.length} přiřazených agentů</small>}</div>
-      {projectDialogOpen && <div className="project-dialog"><strong>Nový projekt ve sdíleném úložišti</strong><input value={projectName} onChange={event => setProjectName(event.target.value)} placeholder="Název projektu" /><button className="ghost-button" onClick={() => void chooseProjectDirectory()}>{projectDirectory ? `Vybráno: ${projectDirectory.displayName}` : "Vybrat složku zařízení"}</button>{projectDirectory && <small>{projectDirectory.termuxPath} · přístupné správci souborů</small>}<div className="project-dialog-actions"><button className="ghost-button" onClick={() => setProjectDialogOpen(false)}>Zrušit</button><button className="primary-button" onClick={() => void createProject()}>Vytvořit projekt</button></div></div>}
+      {projectDialogOpen && <div className="project-dialog"><strong>Nový projekt ve sdíleném úložišti</strong><input value={projectName} onChange={event => setProjectName(event.target.value)} placeholder="Název projektu" /><button className="ghost-button" onClick={() => void chooseProjectDirectory()}>{projectDirectory ? `Vybráno: ${projectDirectory.displayName}` : "Vybrat složku zařízení"}</button>{projectDirectory && <small>{projectDirectory.termuxPath} · přístupné správci souborů</small>}{projectError && <small className="project-error" role="alert">{projectError}</small>}<div className="project-dialog-actions"><button className="ghost-button" onClick={() => { setProjectDialogOpen(false); setProjectError(""); }}>Zrušit</button><button className="primary-button" onClick={() => void createProject()}>Vytvořit projekt</button></div></div>}
 
       <div className="overview-grid">
         {openPanels.W01 && <Panel id="W01" focused={focusedPanel === "W01"} onFocus={() => setFocusedPanel("W01")} title="AI Agenti v akci" icon={<Bot size={17} />} onClose={() => togglePanel("W01")}><div className="agent-hero"><div className="orb"><Bot size={30} /></div><strong>{selectedAgent?.name ?? "Bez agenta"}</strong><span className="subtle"><span className={`online-dot small ${selectedAgent?.status === "offline" ? "offline" : ""}`} /> {!selectedAgent ? "vyber projekt a agenta" : selectedAgent.status === "offline" ? "CLI není dostupné" : selectedAgent.status === "busy" ? "pracuje" : "čeká na úkol"}</span></div></Panel>}

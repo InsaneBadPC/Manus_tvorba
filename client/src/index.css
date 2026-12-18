@@ -349,6 +349,7 @@ EOF
 .project-dialog { display: grid; gap: 8px; margin: 0 0 12px; padding: 12px; border: 1px solid rgba(126,155,255,.35); border-radius: 10px; background: #10182d; }
 .project-dialog input { border: 1px solid rgba(140,160,210,.3); border-radius: 7px; padding: 9px; background: #080c17; color: inherit; }
 .project-dialog small { color: var(--muted); font-size: 11px; }
+.project-dialog .project-error { color: #ff8b8b; font-weight: 600; }
 .project-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .project-agent-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin: 8px 10px 10px 38px; }
 .project-agent-controls small { grid-column: 1 / -1; color: var(--muted); font-size: 10px; }
@@ -481,7 +482,7 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; }
 
 /* Portrait: exactly one panel, bottom tab bar switches it. */
 .layout-portrait .normal-stage > .dashboard { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
-.layout-portrait .welcome-row, .layout-portrait .closed-panel-bar, .layout-portrait .workspace-toggle, .layout-portrait .project-dialog { display: none; }
+.layout-portrait .welcome-row, .layout-portrait .closed-panel-bar, .layout-portrait .workspace-toggle { display: none; }
 .layout-portrait .project-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; margin: 0; padding: 6px 8px; flex: 0 0 auto; }
 .layout-portrait .project-bar label, .layout-portrait .project-bar small { display: none; }
 .layout-portrait .project-bar select { min-height: 48px; }
@@ -510,7 +511,7 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; }
 /* Landscape: panels side by side, full width. */
 .layout-landscape .normal-stage > .dashboard { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 10px; overflow-x: hidden; overflow-y: auto; }
 .layout-landscape .overview-grid, .layout-landscape .split-grid, .layout-landscape .environment-grid { display: contents; }
-.layout-landscape .welcome-row, .layout-landscape .closed-panel-bar, .layout-landscape .project-dialog { display: none; }
+.layout-landscape .welcome-row, .layout-landscape .closed-panel-bar { display: none; }
 .layout-landscape .project-bar { grid-column: 1 / -1; margin: 0; }
 .layout-landscape .workspace-toggle { grid-column: 1 / -1; margin: 0; }
 .layout-landscape .panel { min-height: 190px; }
