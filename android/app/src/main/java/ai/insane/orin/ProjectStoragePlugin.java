@@ -38,22 +38,35 @@ public class ProjectStoragePlugin extends Plugin {
         try { getContext().getContentResolver().takePersistableUriPermission(uri, flags); }
         catch (Exception error) { call.reject("Android nepovolil trvalý přístup k vybrané složce.", error); return; }
 
+        String documentId = DocumentsContract.getTreeDocumentId(uri);
         JSObject value = new JSObject();
         value.put("uri", uri.toString());
-        value.put("displayName", DocumentsContract.getTreeDocumentId(uri));
-        value.put("termuxPath", toTermuxPath(uri));
+        value.put("displayName", displayName(documentId));
+        value.put("termuxPath", toTermuxPath(documentId));
         value.put("readableByFileManager", true);
         call.resolve(value);
     }
 
-    private String toTermuxPath(Uri treeUri) {
-        String documentId = DocumentsContract.getTreeDocumentId(treeUri);
+    private static String displayName(String documentId) {
+        if (documentId == null || documentId.isEmpty()) return "Projekt";
+        String name = documentId;
+        int colon = name.indexOf(':');
+        if (colon >= 0) name = name.substring(colon + 1);
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        return name.isEmpty() ? "Projekt" : name;
+    }
+
+    private String toTermuxPath(String documentId) {
         if (documentId == null) return "";
         if (documentId.startsWith("primary:")) {
             String relative = documentId.substring("primary:".length());
             String root = Environment.getExternalStorageDirectory().getAbsolutePath();
             return relative.isEmpty() ? root : root + "/" + relative;
         }
-        return treeUri.toString();
+        // Non-primary providers (SD card, cloud) cannot be represented as a
+        // Termux filesystem path without a bind mount. Returning content://
+        // here used to leak into shell workdirs, so report no termux path.
+        return "";
     }
 }

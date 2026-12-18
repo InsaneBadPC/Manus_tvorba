@@ -25,8 +25,9 @@ pkg install git nodejs python clang make
 ## Bezpečnostní pravidla bridge
 
 - Příkaz je spuštěn až po explicitním stisku uživatele.
-- Výstup je omezený na rozumnou velikost, aby se nepřenášely obří bundle do WebView.
-- Produkční verze má doplnit allowlist citlivých operací, potvrzení pro `rm`, `git push`, práci s klíči a přístupem do sdíleného úložiště.
+- Rizikové příkazy (`rm`, `git push`, `git reset --hard`, `sudo`, `dd`, `mkfs`, `pkill`, pipe do shellu, zápis do `/dev/`, …) zobrazí nativní potvrzovací dialog; bez potvrzení se nespustí.
+- Délka příkazu je omezená (8192 znaků), výstup 200 000 znaků, timeout je 120 s a po timeoutu se ukončí celá procesní skupina příkazu.
+- Nativní bridge záměrně nemá prefix allowlist, protože aplikace spouští uživatelem nainstalované CLI agenty. WebView je proto nutné brát jako důvěryhodný kód (viz `SECURITY.md`).
 - API klíče agentů nemají být ukládané do WebView localStorage; mají zůstat v Termux environmentu nebo v Android Keystore/secure storage.
 
 ## Omezení Androidu

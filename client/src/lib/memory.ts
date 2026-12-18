@@ -38,12 +38,11 @@ function cliCommand(projectCwd: string, args: string[], projectId: string): stri
   const primary = `${projectCwd.replace(/\/+$/, "")}/agent-memory/src/cli.ts`;
   const candidates = [
     shellQuote(primary),
-    '"$HOME/Manus_tvorba/agent-memory/src/cli.ts"',
-    '"/storage/emulated/0/InsaneCode/Manus_tvorba/agent-memory/src/cli.ts"',
+    '"$HOME/agent-memory/src/cli.ts"',
   ];
   const quoted = args.map(shellQuote).join(" ");
   const project = projectId ? ` --project ${shellQuote(projectId)}` : "";
-  return `CLI=""; for candidate in ${candidates.join(" ")}; do if [ -f "$candidate" ]; then CLI="$candidate"; break; fi; done; if [ -z "$CLI" ]; then printf '%s\\n' 'agent-memory CLI nebylo nalezeno v projektu ani výchozí cestě.' >&2; exit 2; fi; node "$CLI" ${quoted}${project}`;
+  return `CLI=""; for candidate in ${candidates.join(" ")}; do if [ -f "$candidate" ]; then CLI="$candidate"; break; fi; done; if [ -z "$CLI" ]; then CLI=$(find "$HOME" /storage/emulated/0/InsaneCode -maxdepth 5 -path '*/agent-memory/src/cli.ts' -print -quit 2>/dev/null); fi; if [ -z "$CLI" ]; then printf '%s\\n' 'agent-memory CLI nebylo nalezeno v projektu ani výchozí cestě.' >&2; exit 2; fi; node "$CLI" ${quoted}${project}`;
 }
 
 export async function readMemorySnapshot(

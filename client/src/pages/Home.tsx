@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, Bot, Brain, Check, ChevronDown, ChevronRight, Code2, Command,
   Folder, GitBranch, History, LayoutDashboard, Menu, MessageCircle, Mic,
@@ -9,6 +9,9 @@ import { isTermuxBridgeAvailable, runTermuxCommand } from "@/lib/termux";
 import { readForegroundTaskStatus, startForegroundTask, stopForegroundTask } from "@/lib/foreground-task";
 import { checkForUpdate, installUpdate, type UpdateInfo } from "@/lib/app-update";
 import { readDeviceStatus, type DeviceStatus } from "@/lib/device-status";
+import { requestDeviceOrientationPermission, useVrCamera } from "@/hooks/useVrCamera";
+import { useVrGaze } from "@/hooks/useVrGaze";
+import { vrPlacement } from "@/lib/vr-layout";
 import { SceneViewport } from "@/components/SceneViewport";
 import { MemoryPanel } from "@/components/MemoryPanel";
 import { pickProjectDirectory } from "@/lib/project-storage";
@@ -29,7 +32,7 @@ const agents: Agent[] = [
 const idProps = (id: string, hook: string) => ({ id, "data-element-id": id, "data-hook": hook });
 
 function Panel({ id, title, icon, children, onClose, className = "", focused = false, onFocus }: { id: string; title: string; icon: React.ReactNode; children: React.ReactNode; onClose?: () => void; className?: string; focused?: boolean; onFocus?: () => void }) {
-  return <section {...idProps(id, `panel.${hookName(id)}`)} className={`panel ${className} ${focused ? "panel-focused" : ""}`} onClick={(event) => { event.stopPropagation(); onFocus?.(); }}>
+  return <section {...idProps(id, `panel.${hookName(id)}`)} style={vrPanelStyle(id)} className={`panel ${className} ${focused ? "panel-focused" : ""}`} onClick={(event) => { event.stopPropagation(); onFocus?.(); }}>
     <header className="panel-header"><div className="panel-title"><span className="panel-icon">{icon}</span>{title}</div><div className="panel-header-actions">{!focused && <span className="tap-hint">detail</span>}{onClose && <button {...idProps(closeId(id), `panel.${hookName(id)}.close`)} className="icon-button" onClick={(event) => { event.stopPropagation(); onClose(); }} aria-label={`Zavřít ${title}`}><X size={16} /></button>}</div></header>
     {children}
   </section>;
@@ -51,6 +54,7 @@ function stored<T>(key: string, fallback: T): T {
 type DisplayModePlugin = {
   setOrientation?: (args: { orientation: "auto" | "portrait" | "landscape" }) => Promise<void>;
   setVrMode?: (args: { enabled: boolean }) => Promise<void>;
+  setFullscreen?: (args: { enabled: boolean }) => Promise<void>;
 };
 
 type DisplayBridge = {
@@ -68,18 +72,18 @@ function displayBridge(): { native: DisplayBridge | undefined; plugin: DisplayMo
   return { native, plugin: native?.Plugins?.DisplayMode };
 }
 
-async function applyNormalOrientation(orientation: "auto" | "portrait" | "landscape") {
+async function ensureAppFullscreen() {
   const { native, plugin } = displayBridge();
-  if (native?.isNativePlatform?.() && plugin?.setOrientation) {
-    await plugin.setOrientation({ orientation }).catch(() => undefined);
+  if (native?.isNativePlatform?.() && plugin?.setFullscreen) {
+    await plugin.setFullscreen({ enabled: true }).catch(() => undefined);
     return;
   }
-  const screenOrientation = window.screen?.orientation as ScreenOrientationLock | undefined;
-  if (orientation === "auto") screenOrientation?.unlock?.();
-  else await screenOrientation?.lock?.(orientation).catch(() => undefined);
+  if (!document.fullscreenElement) {
+    await document.documentElement.requestFullscreen?.().catch(() => undefined);
+  }
 }
 
-async function applyVrDisplay(enabled: boolean, restoreOrientation: "auto" | "portrait" | "landscape") {
+async function applyVrDisplay(enabled: boolean) {
   const { native, plugin } = displayBridge();
   if (native?.isNativePlatform?.() && plugin?.setVrMode) {
     await plugin.setVrMode({ enabled }).catch(() => undefined);
@@ -89,19 +93,44 @@ async function applyVrDisplay(enabled: boolean, restoreOrientation: "auto" | "po
   if (enabled) {
     await document.documentElement.requestFullscreen?.().catch(() => undefined);
     await screenOrientation?.lock?.("landscape").catch(() => undefined);
-    return;
+  } else {
+    screenOrientation?.unlock?.();
   }
-  screenOrientation?.unlock?.();
-  if (document.fullscreenElement) await document.exitFullscreen?.().catch(() => undefined);
-  if (restoreOrientation !== "auto") await screenOrientation?.lock?.(restoreOrientation).catch(() => undefined);
 }
+
+const panelCatalog = [
+  { id: "W01", label: "AI Agenti" }, { id: "W02", label: "Průběh úkolů" }, { id: "W03", label: "Aktivní úkoly" },
+  { id: "W04", label: "Využití systému" }, { id: "W05", label: "Tok práce" }, { id: "W06", label: "Agenti & sessions" },
+  { id: "W07", label: "Chat & Termux" }, { id: "W08", label: "Code diff" }, { id: "W09", label: "Terminál" },
+  { id: "W10", label: "Prostředí" }, { id: "W11", label: "Hlas" }, { id: "W12", label: "Paměť & skilly" },
+] as const;
+
+function vrPanelStyle(id: string): React.CSSProperties {
+  const placement = vrPlacement(id);
+  return {
+    "--vr-x": `${placement.x.toFixed(2)}px`,
+    "--vr-y": `${placement.y}px`,
+    "--vr-z": `${placement.z.toFixed(2)}px`,
+    "--vr-rot": `${-placement.angle}deg`,
+  } as React.CSSProperties;
+}
+
+const MAX_STORED_ARRAY_ITEMS = 200;
 
 function useStoredState<T>(key: string, fallback: T) {
   const [value, setValue] = useState<T>(() => stored(key, fallback));
+  const setStoredValue = useCallback((next: T | ((previous: T) => T)) => {
+    setValue((previous) => {
+      const resolved = typeof next === "function" ? (next as (current: T) => T)(previous) : next;
+      return Array.isArray(resolved) && resolved.length > MAX_STORED_ARRAY_ITEMS
+        ? (resolved.slice(-MAX_STORED_ARRAY_ITEMS) as T)
+        : resolved;
+    });
+  }, []);
   useEffect(() => {
     try { window.localStorage.setItem(`agentvr.${key}`, JSON.stringify(value)); } catch { /* storage can be disabled */ }
   }, [key, value]);
-  return [value, setValue] as const;
+  return [value, setStoredValue] as const;
 }
 
 export default function Home() {
@@ -147,8 +176,12 @@ export default function Home() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [vrMode, setVrMode] = useStoredState("display.vr", false);
-  const [normalOrientation, setNormalOrientation] = useStoredState<"auto" | "portrait" | "landscape">("display.orientation", "auto");
+  const [layout, setLayout] = useStoredState<"portrait" | "landscape">("display.layout", "portrait");
+  const [normalPanel, setNormalPanel] = useStoredState("display.panel", "W01");
+  const [panelPickerOpen, setPanelPickerOpen] = useState(false);
   const [deviceStatus, setDeviceStatus] = useState<DeviceStatus>({ batteryPercent: null, charging: null, signalDbm: null, networkDownlinkMbps: null, cpuCores: null, ramUsedMb: null, ramTotalMb: null, source: "unavailable" });
+  const { leftWorldRef, rightWorldRef, cameraRef } = useVrCamera(vrMode);
+  const { leftReticleRef, rightReticleRef } = useVrGaze(vrMode, cameraRef);
 
   useEffect(() => {
     let active = true;
@@ -218,9 +251,15 @@ export default function Home() {
   });
 
   useEffect(() => {
-    if (vrMode) void applyVrDisplay(true, normalOrientation);
-    // Re-apply only when VR mode changes; normal orientation changes are handled by the toggle.
+    void applyVrDisplay(vrMode);
   }, [vrMode]);
+
+  useEffect(() => {
+    void ensureAppFullscreen();
+    const retry = () => { void ensureAppFullscreen(); };
+    window.addEventListener("pointerdown", retry, { once: true });
+    return () => window.removeEventListener("pointerdown", retry);
+  }, []);
 
   const visibleAgents = useMemo(() => agents.filter(agent => activeProject?.agentClis.includes(agent.cli)).map((agent, index) => ({ ...agent, status: agentAvailability[agent.cli] ?? "offline", active: activeAgent === index })), [activeAgent, activeProject, agentAvailability]);
   const selectedAgent = visibleAgents[activeAgent] ?? null;
@@ -229,18 +268,32 @@ export default function Home() {
   }, [activeAgent, visibleAgents.length]);
   const navigateTo = (nav: string) => {
     setSelectedNav(nav);
-    const panelByNav: Record<string, string> = { Agenti: "W06", Chat: "W07", Diffy: "W08", Terminál: "W09", Prostředí: "W10", Nastavení: "W10", Paměť: "W12" };
+    const panelByNav: Record<string, string> = { Přehled: "W01", Projekty: "W01", Agenti: "W06", Chat: "W07", Diffy: "W08", Terminál: "W09", Prostředí: "W10", Nastavení: "W10", Paměť: "W12" };
     const panel = panelByNav[nav];
     if (panel) {
       setOpenPanels(p => ({ ...p, [panel]: true }));
-      setFocusedPanel(panel);
+      setNormalPanel(panel);
+      setFocusedPanel(layout === "portrait" ? null : panel);
       return;
     }
     setFocusedPanel(null);
     const target = nav === "Projekty" ? document.querySelector(".project-bar") : null;
     target?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
-  const togglePanel = (id: string) => setOpenPanels(p => ({ ...p, [id]: !p[id] }));
+  const togglePanel = (id: string) => {
+    const next = { ...openPanels, [id]: !openPanels[id] };
+    setOpenPanels(next);
+    if (!next[id] && normalPanel === id) {
+      setNormalPanel(Object.keys(next).find(key => next[key]) ?? "W01");
+    }
+  };
+
+  const openPanel = (id: string) => {
+    setOpenPanels(panels => ({ ...panels, [id]: true }));
+    setNormalPanel(id);
+    setFocusedPanel(null);
+    setPanelPickerOpen(false);
+  };
 
   const shellQuote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
 
@@ -251,7 +304,7 @@ export default function Home() {
 
   const createProject = async () => {
     const name = projectName.trim();
-    if (!name || !projectDirectory) { addWorkspaceEvent("Projekt: zadej název a vyber skutečnou složku zařízení."); return; }
+    if (!name || !projectDirectory || !projectDirectory.termuxPath) { addWorkspaceEvent("Projekt: zadej název a vyber složku v Interním úložišti."); return; }
     const result = await runTermuxCommand(`test -d ${shellQuote(projectDirectory.termuxPath)} && mkdir -p ${shellQuote(`${projectDirectory.termuxPath}/.agentvr`)} && printf '%s\\n' ${shellQuote(JSON.stringify({ name, createdAt: new Date().toISOString() }))} > ${shellQuote(`${projectDirectory.termuxPath}/.agentvr/project.json`)}`);
     if (!result.ok) { addWorkspaceEvent(`Projekt nelze připravit v Termuxu: ${result.stderr ?? result.reason ?? "příkaz selhal"}`); return; }
     const project: Project = { id: crypto.randomUUID(), name, uri: projectDirectory.uri, termuxPath: projectDirectory.termuxPath, agentClis: [], createdAt: new Date().toISOString() };
@@ -410,14 +463,15 @@ export default function Home() {
 
   const toggleDisplayMode = async () => {
     const next = !vrMode;
+    if (next) await requestDeviceOrientationPermission();
     setVrMode(next);
-    await applyVrDisplay(next, normalOrientation);
+    await applyVrDisplay(next);
+    if (!next) await ensureAppFullscreen();
   };
 
-  const toggleNormalOrientation = async () => {
-    const next = window.matchMedia("(orientation: portrait)").matches ? "landscape" : "portrait";
-    setNormalOrientation(next);
-    await applyNormalOrientation(next);
+  const toggleLayout = async () => {
+    setLayout(value => value === "portrait" ? "landscape" : "portrait");
+    await ensureAppFullscreen();
   };
 
   const handleScenePartClick = (part: string) => {
@@ -431,14 +485,19 @@ export default function Home() {
     <header className="topbar">
       <div className="brand-mark"><Sparkles size={22} /><div><strong>Orin</strong><span>operační asistent</span></div></div>
       <div className="status-strip"><span id="C01" data-element-id="C01" data-hook="status.online"><span className={`online-dot ${navigator.onLine ? "" : "offline"}`} /> {navigator.onLine ? "Online" : "Offline"}</span><span className="muted">•</span><span id="C02" data-element-id="C02" data-hook="status.wifi">{navigator.onLine ? "Síť" : "Offline"}</span><span id="C03" data-element-id="C03" data-hook="status.display">Displej</span><span id="C04" data-element-id="C04" data-hook="status.signal">{deviceStatus.signalDbm === null ? "Signál —" : `Signál ${deviceStatus.signalDbm} dBm`}</span><span className="device-status-chip" data-hook="device.battery">Baterie {deviceStatus.batteryPercent === null ? "—" : `${deviceStatus.batteryPercent}%${deviceStatus.charging ? " ⚡" : ""}`}</span><span className="device-status-chip" data-hook="device.network">Síť {deviceStatus.networkDownlinkMbps === null ? "—" : `${deviceStatus.networkDownlinkMbps.toFixed(1)} Mb/s`}</span><span className="device-status-chip" data-hook="device.cpu">CPU {deviceStatus.cpuCores === null ? "—" : `${deviceStatus.cpuCores} jader`}</span><span className="device-status-chip" data-hook="device.ram">RAM {deviceStatus.ramUsedMb !== null && deviceStatus.ramTotalMb ? `${deviceStatus.ramUsedMb}/${deviceStatus.ramTotalMb} MB` : "—"}</span><span className="muted">•</span> Připraveno {updateInfo?.available && <button {...actionProps("B27", "app.update.available")} className="update-pill" onClick={async () => { if (!updateInfo.apk) return; setUpdateBusy(true); await installUpdate(updateInfo.apk, updateInfo.sha256); setUpdateBusy(false); }}>{updateBusy ? "Stahuji…" : "Nová APK"}</button>}</div>
-      <button {...actionProps("B05", "navigation.settings") } className={`top-icon ${selectedNav === "Nastavení" ? "active" : ""}`} onClick={() => navigateTo("Nastavení")} aria-label="Nastavení"><Settings size={18} /></button>
+      <div className="topbar-actions">
+        <button {...actionProps("C46", "display.layout.toggle")} className="topbar-action layout-toggle" onClick={() => void toggleLayout()} aria-label="Přepnout rozložení na výšku nebo na šířku"><Smartphone size={18} /><span>{layout === "portrait" ? "Na šířku" : "Na výšku"}</span></button>
+        <button {...actionProps("C47", "panels.open")} className={`topbar-action ${panelPickerOpen ? "active" : ""}`} onClick={() => setPanelPickerOpen(value => !value)} aria-label="Vybrat panel"><LayoutDashboard size={18} /><span>Panely</span></button>
+        <button {...actionProps("B35", "display.vr.toggle")} className="topbar-action vr" onClick={() => void toggleDisplayMode()} aria-label={vrMode ? "Ukončit VR režim" : "Zapnout VR brýle"}><Monitor size={18} /><span>VR</span></button>
+        <button {...actionProps("B05", "navigation.settings") } className={`top-icon ${selectedNav === "Nastavení" ? "active" : ""}`} onClick={() => navigateTo("Nastavení")} aria-label="Nastavení"><Settings size={18} /></button>
+      </div>
     </header>
 
     {updateInfo?.available && <div className="update-banner" role="status"><div><strong>Je dostupná nová verze aplikace</strong><small>Build {updateInfo.run ?? updateInfo.build.slice(0, 8)} z GitHubu</small></div><button {...actionProps("B28", "app.update.install")} className="primary-button" onClick={async () => { if (!updateInfo.apk) return; setUpdateBusy(true); await installUpdate(updateInfo.apk, updateInfo.sha256); setUpdateBusy(false); }}>{updateBusy ? "Stahuji APK…" : "Aktualizovat"}</button></div>}
 
     <div className="origin-strip"><div className="context-card"><span className="context-label">ČAS</span><strong id="C09" data-element-id="C09" data-hook="status.time">{now.toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}</strong><small>{now.toLocaleDateString("cs-CZ")}</small></div><div className="context-card"><span className="context-label">POČASÍ</span><strong id="C10" data-element-id="C10" data-hook="status.weather">N/A</strong><small>Počasí není připojeno</small></div><div className="topnav"><button {...actionProps("B01", "navigation.overview")} className={selectedNav === "Přehled" ? "active" : ""} onClick={() => navigateTo("Přehled")}><LayoutDashboard size={14} /> Přehled</button><button {...actionProps("B02", "navigation.projects.top")} className={selectedNav === "Projekty" ? "active" : ""} onClick={() => navigateTo("Projekty")}><Folder size={14} /> Projekty</button><button {...actionProps("B03", "navigation.agents.top")} className={selectedNav === "Agenti" ? "active" : ""} onClick={() => navigateTo("Agenti")}><Bot size={14} /> Agenti</button>  <button {...actionProps("B04", "navigation.terminal.top")} className={selectedNav === "Terminál" ? "active" : ""} onClick={() => navigateTo("Terminál")}><Command size={14} /> Terminál</button><button {...actionProps("B38", "navigation.memory.top")} className={selectedNav === "Paměť" ? "active" : ""} onClick={() => navigateTo("Paměť")}><Brain size={14} /> Paměť</button></div></div>
 
-    <main className={`dashboard ${focusedPanel ? "has-focus" : ""}`}>
+    <main className={`dashboard ${focusedPanel ? "has-focus" : ""}`} data-active-panel={normalPanel}>
       <div className="welcome-row"><div><p className="eyebrow">{now.toLocaleDateString("cs-CZ", { weekday: "long" }).toUpperCase()}</p><h1>Pracovní plocha agentů</h1><p className="lead">Řiď své AI agenty z jednoho místa.</p></div><div className="quick-actions"><button {...actionProps("B06", "sessions.create")} className="primary-button" onClick={() => void createWorkspaceSession()} disabled={!activeProject}><Plus size={16} /> Nová relace</button></div></div>
 
       <div className="project-bar"><label>Aktivní projekt</label><select value={activeProjectId ?? ""} onChange={event => { setActiveProjectId(event.target.value || null); setActiveAgent(0); }}><option value="">Vyber nebo vytvoř projekt…</option>{projects.map(project => <option value={project.id} key={project.id}>{project.name} · {project.termuxPath}</option>)}</select><button className="primary-button" onClick={() => setProjectDialogOpen(value => !value)}><Plus size={15} /> Nový projekt</button>{activeProject && <small>{activeProject.termuxPath} · {activeProject.agentClis.length} přiřazených agentů</small>}</div>
@@ -462,22 +521,36 @@ export default function Home() {
 
       <div className="split-grid">{openPanels.W08 && <Panel id="W08" focused={focusedPanel === "W08"} onFocus={() => setFocusedPanel("W08")} title="CODE DIFF" icon={<Code2 size={17} />} onClose={() => togglePanel("W08")}><div className="diff-file"><span className="file-dot" /> skutečný git diff</div><pre className="diff"><span>{runtimeEvents.find(event => event.includes("Diff:")) ?? "Klikni na tlačítko níže pro načtení skutečného diffu."}</span></pre><button {...actionProps("B37", "diff.open-file")} className="ghost-button" onClick={(event) => { event.stopPropagation(); void runWorkspaceCommand("Diff", "git diff"); }}>Načíst diff <ChevronRight size={14} /></button></Panel>}{openPanels.W09 && <Panel id="W09" focused={focusedPanel === "W09"} onFocus={() => setFocusedPanel("W09")} title="TERMINÁL" icon={<TerminalSquare size={17} />} onClose={() => togglePanel("W09")}><div className="terminal-warning"><Zap size={14} /> Termux bridge <button {...actionProps("C08", "terminal.shell.select")} className="select-chip" onClick={(event) => { event.stopPropagation(); setShell(value => value === "Bash" ? "Sh" : "Bash"); }}>{shell}<ChevronDown size={13} /></button></div><div className="terminal-output">{terminal.map((line, i) => <div key={`${line}-${i}`}>{line}</div>)}</div><div className="terminal-actions"><button {...actionProps("B31", "terminal.clear")} onClick={(event) => { event.stopPropagation(); setTerminal(["> terminal cleared"]); }}>Vyčistit</button><button {...actionProps("B32", "terminal.help")} onClick={(event) => { event.stopPropagation(); setCommand("help"); }}>help</button></div><div className="terminal-input"><span>›</span><input {...idProps("C21", "terminal.command.input")} value={command} onChange={e => setCommand(e.target.value)} onKeyDown={e => e.key === "Enter" && runCommand()} placeholder="help, status…" /><button {...actionProps("B15", "terminal.run")} onClick={(event) => { event.stopPropagation(); runCommand(); }}><Play size={14} /></button></div></Panel>}</div>
 
-      {!vrMode && openPanels.W12 && <Panel id="W12" focused={focusedPanel === "W12"} onFocus={() => setFocusedPanel("W12")} title="PAMĚŤ, SKILLY A SCHVÁLENÍ" icon={<Brain size={17} />} onClose={() => togglePanel("W12")}><MemoryPanel projectId={activeProjectId ?? ""} projectCwd={projectCwd} /></Panel>}
+      {openPanels.W12 && <Panel id="W12" focused={focusedPanel === "W12"} onFocus={() => setFocusedPanel("W12")} title="PAMĚŤ, SKILLY A SCHVÁLENÍ" icon={<Brain size={17} />} onClose={() => togglePanel("W12")}><MemoryPanel projectId={activeProjectId ?? ""} projectCwd={projectCwd} /></Panel>}
 
-      <div className="environment-grid">{openPanels.W10 && <Panel id="W10" focused={focusedPanel === "W10"} onFocus={() => setFocusedPanel("W10")} title="Prostředí" icon={<Monitor size={17} />} onClose={() => togglePanel("W10")}><div className="environment-content"><div className="scene-preview"><SceneViewport eye={eye} /><span>3D SCÉNA · GLB</span></div><div className="environment-icon"><Monitor size={20} /></div><div className="environment-copy"><span>VR vývojové prostředí</span><small>Orin workspace · branch main · Android / WebXR</small><div className="vr-status-row"><span className="vr-badge ready">GLB renderer</span><span className="vr-badge">WebGL</span></div></div><div className="vr-actions"><button {...actionProps("B33", "vr.scene.open")} onClick={(event) => { event.stopPropagation(); setFocusedPanel("W10"); }}>Scéna</button><button {...actionProps("B34", "vr.build")} onClick={(event) => { event.stopPropagation(); void runWorkspaceCommand("Build", "pnpm check && pnpm build"); }}>Build</button></div></div></Panel>}{openPanels.W11 && <Panel id="W11" focused={focusedPanel === "W11"} onFocus={() => setFocusedPanel("W11")} title="Hlasové ovládání" icon={<Mic size={17} />} onClose={() => togglePanel("W11")}><div className="voice-content"><button {...actionProps("C43", "voice.toggle.secondary")} className={`voice-orb ${isListening ? "active" : ""}`} onClick={(event) => { event.stopPropagation(); toggleVoiceInput(); }}><Mic size={22} /></button><div><strong>{isListening ? "Poslouchám…" : "Řekněte příkaz"}</strong><small>Speech Recognition API; při nedostupnosti se zobrazí skutečná chyba</small></div></div></Panel>}</div>
+      <div className="environment-grid">{openPanels.W10 && <Panel id="W10" focused={focusedPanel === "W10"} onFocus={() => setFocusedPanel("W10")} title="Prostředí" icon={<Monitor size={17} />} onClose={() => togglePanel("W10")}><div className="environment-content"><div className="scene-preview">{eye === "normal" ? <SceneViewport eye="normal" /> : null}<span>3D SCÉNA · GLB</span></div><div className="environment-icon"><Monitor size={20} /></div><div className="environment-copy"><span>VR vývojové prostředí</span><small>Orin workspace · branch main · Android / WebXR</small><div className="vr-status-row"><span className="vr-badge ready">GLB renderer</span><span className="vr-badge">WebGL</span></div></div><div className="vr-actions"><button {...actionProps("B33", "vr.scene.open")} onClick={(event) => { event.stopPropagation(); setFocusedPanel("W10"); }}>Scéna</button><button {...actionProps("B34", "vr.build")} onClick={(event) => { event.stopPropagation(); void runWorkspaceCommand("Build", "pnpm check && pnpm build"); }}>Build</button></div></div></Panel>}{openPanels.W11 && <Panel id="W11" focused={focusedPanel === "W11"} onFocus={() => setFocusedPanel("W11")} title="Hlasové ovládání" icon={<Mic size={17} />} onClose={() => togglePanel("W11")}><div className="voice-content"><button {...actionProps("C43", "voice.toggle.secondary")} className={`voice-orb ${isListening ? "active" : ""}`} onClick={(event) => { event.stopPropagation(); toggleVoiceInput(); }}><Mic size={22} /></button><div><strong>{isListening ? "Poslouchám…" : "Řekněte příkaz"}</strong><small>Speech Recognition API; při nedostupnosti se zobrazí skutečná chyba</small></div></div></Panel>}</div>
 
       <div className="closed-panel-bar">{Object.entries(openPanels).filter(([, open]) => !open).map(([id]) => <button key={id} {...actionProps(reopenId(id), `panel.reopen.${id}`)} onClick={() => togglePanel(id)} className="reopen-chip">Znovu otevřít {id}</button>)}</div>
     </main>
 
-    <nav className="bottom-nav" aria-label="Hlavní navigace"><button {...actionProps("B17", "navigation.projects")} className={selectedNav === "Projekty" ? "active" : ""} onClick={() => navigateTo("Projekty")}><Folder size={19} /><span>Projekty</span></button><button {...actionProps("B18", "navigation.agents")} className={selectedNav === "Agenti" ? "active" : ""} onClick={() => navigateTo("Agenti")}><Bot size={19} /><span>Agenti</span></button><button {...actionProps("B19", "navigation.chat")} className={selectedNav === "Chat" ? "active" : ""} onClick={() => navigateTo("Chat")}><MessageCircle size={19} /><span>Chat</span></button><button {...actionProps("B20", "navigation.diff")} className={selectedNav === "Diffy" ? "active" : ""} onClick={() => navigateTo("Diffy")}><Code2 size={19} /><span>Diffy</span></button><button {...actionProps("B21", "navigation.terminal")} className={selectedNav === "Terminál" ? "active" : ""} onClick={() => navigateTo("Terminál")}><Command size={19} /><span>Terminál</span></button><button {...actionProps("B22", "navigation.environment")} className={selectedNav === "Prostředí" ? "active" : ""} onClick={() => navigateTo("Prostředí")}><Monitor size={19} /><span>Nastavení VR</span></button></nav>
+    <nav className="bottom-nav" aria-label="Hlavní navigace"><button {...actionProps("B17", "navigation.projects")} className={selectedNav === "Projekty" ? "active" : ""} onClick={() => navigateTo("Projekty")}><Folder size={19} /><span>Projekty</span></button><button {...actionProps("B18", "navigation.agents")} className={selectedNav === "Agenti" ? "active" : ""} onClick={() => navigateTo("Agenti")}><Bot size={19} /><span>Agenti</span></button><button {...actionProps("B19", "navigation.chat")} className={selectedNav === "Chat" ? "active" : ""} onClick={() => navigateTo("Chat")}><MessageCircle size={19} /><span>Chat</span></button><button {...actionProps("B20", "navigation.diff")} className={selectedNav === "Diffy" ? "active" : ""} onClick={() => navigateTo("Diffy")}><Code2 size={19} /><span>Diffy</span></button><button {...actionProps("B21", "navigation.terminal")} className={selectedNav === "Terminál" ? "active" : ""} onClick={() => navigateTo("Terminál")}><Command size={19} /><span>Terminál</span></button><button {...actionProps("B22", "navigation.environment")} className={selectedNav === "Prostředí" ? "active" : ""} onClick={() => navigateTo("Prostředí")}><Monitor size={19} /><span>Prostředí</span></button></nav>
 
   </>);
 
-  return <div className={`app-shell ${vrMode ? "mode-vr" : "mode-normal"}`} onClick={() => focusedPanel && !vrMode && setFocusedPanel(null)}>
-    <div className="display-hud" onClick={(event) => event.stopPropagation()}>
-      {!vrMode && <button {...actionProps("C45", "display.orientation.toggle")} className="display-hud-button" onClick={() => void toggleNormalOrientation()} aria-label="Přepnout orientaci displeje"><Smartphone size={15} /> Otočit</button>}
-      <button {...actionProps("B35", "display.vr.toggle")} className={`display-hud-button vr ${vrMode ? "active" : ""}`} onClick={() => void toggleDisplayMode()} aria-label={vrMode ? "Ukončit VR režim" : "Zapnout VR brýle"}><Monitor size={16} /> {vrMode ? "Ukončit VR" : "VR brýle"}</button>
-    </div>
-    {vrMode ? <div className="stereo-stage"><div className="vr-eye vr-eye-left"><div className="vr-eye-surface"><div className="scene-main"><SceneViewport eye="left" onPartClick={handleScenePartClick} /></div>{dashboardSurface("left")}</div></div><div className="vr-eye vr-eye-right" aria-hidden="true"><div className="vr-eye-surface"><div className="scene-main"><SceneViewport eye="right" /></div>{dashboardSurface("right")}</div></div></div> : <div className="normal-stage"><div className="scene-main"><SceneViewport eye="normal" onPartClick={handleScenePartClick} /></div>{dashboardSurface("normal")}</div>}
+  return <div className={`app-shell ${vrMode ? "mode-vr" : `mode-normal layout-${layout}`}`} onClick={() => focusedPanel && !vrMode && setFocusedPanel(null)}>
+    {vrMode ? <div className="vr-stage">
+      <div className="vr-eye vr-eye-left">
+        <div className="vr-world" ref={leftWorldRef}>{dashboardSurface("left")}</div>
+        <div className="vr-reticle" ref={leftReticleRef} aria-hidden="true"><i /><b /></div>
+      </div>
+      <div className="vr-eye vr-eye-right" aria-hidden="true">
+        <div className="vr-world" ref={rightWorldRef}>{dashboardSurface("right")}</div>
+        <div className="vr-reticle" ref={rightReticleRef}><i /><b /></div>
+      </div>
+      <button {...actionProps("C45", "display.vr.exit")} className="vr-exit" onClick={() => void toggleDisplayMode()}><X size={16} /> Ukončit VR</button>
+      <div className="vr-hint">Rozhlížej se telefonem nebo tažením. Dwell 1,2 s = klik.</div>
+    </div> : <div className="normal-stage">
+      <div className="scene-main"><SceneViewport eye="normal" onPartClick={handleScenePartClick} /></div>
+      {dashboardSurface("normal")}
+      {panelPickerOpen && <div className="panel-picker" onClick={(event) => event.stopPropagation()}>
+        <header><strong>Vybrat panel</strong><button {...actionProps("C48", "panels.close")} onClick={() => setPanelPickerOpen(false)}><X size={18} /></button></header>
+        <div className="panel-picker-grid">{panelCatalog.map(item => <button key={item.id} {...actionProps(`C49.${item.id}`, `panels.select.${item.id}`)} className={normalPanel === item.id ? "active" : ""} onClick={() => openPanel(item.id)}><span>{item.id}</span><strong>{item.label}</strong></button>)}</div>
+      </div>}
+    </div>}
   </div>;
 }

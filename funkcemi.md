@@ -1,6 +1,6 @@
 # Funkce a položky UI — ověřovací checklist
 
-Zdroj: anotovaná referenční legenda Orin VR. Každý řádek odpovídá původnímu ID z legendy. Stav `OK` znamená, že prvek existuje, má správné napojení a jeho chování bylo ověřeno v aplikaci.
+Zdroj: anotovaná referenční legenda Orin VR. Každý řádek odpovídá původnímu ID z legendy. Stav `OK` u webového prototypu znamená, že prvek existuje a má správné napojení; nativní Android/Termux chování je potřeba ověřit v instalované APK (viz `AUDIT.md`).
 
 ## Okna a panely
 
@@ -68,7 +68,7 @@ Zdroj: anotovaná referenční legenda Orin VR. Každý řádek odpovídá půvo
 
 ## Projektový workspace
 
-Projekt má vlastní složku vybranou přes Android systémový výběr složek, uloženou `content://` URI a odpovídající cestu ve sdíleném úložišti. Agenti jsou přiřazováni na projektové úrovni; jejich chat, sessions, soubory a úkoly nesmí používat jiný projekt.
+Projekt má vlastní složku vybranou přes Android systémový výběr složek, uloženou `content://` URI a odpovídající cestu ve sdíleném úložišti (u primárního úložiště). U non-primary úložiště (např. SD karta) se `termuxPath` vrací prázdný, protože bez bind mountu nelze získat platnou Termux cestu. Agenti jsou přiřazováni na projektové úrovni; jejich chat, sessions, soubory a úkoly nesmí používat jiný projekt.
 
 ## Ověřovací pravidla
 
@@ -76,7 +76,7 @@ Položka je `OK` pouze po ověření existence ID, správného `data-hook`, oče
 
 ## Výsledek ověření
 
-Všech 39 ID je přítomných a interakce webového prototypu byly ověřeny; nativní Android/Termux položky jsou v samostatném checklistu vedené jako ČÁSTEČNĚ, dokud neproběhne test instalované APK. Ověřeno bylo 39/39 ID: 11 panelů W01–W11, 22 tlačítek B01–B22 a 16 ovládacích/stavových prvků C01–C16.
+Všech 39 ID je přítomných v DOM webového prototypu (11 panelů W01–W11, 22 tlačítek B01–B22 a 16 ovládacích/stavových prvků C01–C16). Nativní Android/Termux položky jsou v checklistu vedené jako **ČÁSTEČNĚ / neověřeno v APK**, dokud neproběhne test instalované APK na zařízení s Termuxem. Typecheck a unit testy procházejí; Android build nebyl v Termux prostředí ověřen.
 
 Během kontroly byly opraveny tyto nesoulady: odstraněny statické demo odpovědi, náhodné metriky a hardcoded čas/signál/počasí; B10 nyní používá správný formát ID pro Freebuff CLI; B11 přidává viditelnou událost historie sessions; B02–B05 mají viditelný aktivní stav; C01–C04 byly doplněny do stavového pásu; C08 je skutečný přepínač Bash/Sh a příkazové pole terminálu používá samostatné C21; zavírací prvky C11–C16 nyní zavírají správná okna W01–W05 a W08.
 

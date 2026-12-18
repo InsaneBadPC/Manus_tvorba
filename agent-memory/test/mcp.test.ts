@@ -112,6 +112,41 @@ describe("MCP server", () => {
     expect(hits[0]?.name).toBe("Pytest convention");
   });
 
+  it("refuses to load a draft skill over MCP", async () => {
+    const ctx = await setup();
+    const proposed = await handleRequest(
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "skill_propose",
+          arguments: {
+            name: "Draft skill",
+            description: "Unapproved draft",
+            body: "Do something.",
+            triggers: ["draft"],
+          },
+        },
+      },
+      ctx,
+    );
+    expect((result(proposed) as { isError?: boolean }).isError).not.toBe(true);
+
+    const loaded = await handleRequest(
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "skill_load", arguments: { name: "Draft skill" } },
+      },
+      ctx,
+    );
+    const payload = result(loaded) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(payload.isError).toBe(true);
+    expect(payload.content[0]?.text).toContain("draft");
+  });
+
   it("returns a JSON-RPC error for an unknown method", async () => {
     const ctx = await setup();
     const response = await handleRequest(

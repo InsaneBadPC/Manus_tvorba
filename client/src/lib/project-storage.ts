@@ -13,5 +13,9 @@ export async function pickProjectDirectory(): Promise<ProjectDirectory> {
   if (!native?.isNativePlatform?.() || !plugin?.pickDirectory) {
     throw new Error("Výběr projektové složky je dostupný až v Android APK.");
   }
-  return plugin.pickDirectory();
+  const directory = await plugin.pickDirectory();
+  if (!directory.termuxPath || !directory.termuxPath.startsWith("/")) {
+    throw new Error("Vybraná složka není ve sdíleném úložišti, ke kterému má Termux přístup. Vyber složku v Interním úložišti.");
+  }
+  return directory;
 }

@@ -70,6 +70,7 @@ public class AppUpdateBridgePlugin extends Plugin {
                 result.put("apk", json.optString("apk", ""));
                 result.put("sha256", json.optString("sha256", ""));
                 result.put("release", json.optString("release", ""));
+                result.put("manifestSignature", json.optString("manifestSignature", ""));
                 call.resolve(result);
             } catch (Exception error) {
                 call.reject(error.getMessage() == null ? "Update manifest failed" : error.getMessage());
@@ -87,7 +88,11 @@ public class AppUpdateBridgePlugin extends Plugin {
             call.reject("Update URL is not allowed");
             return;
         }
-        if (!expectedHash.isEmpty() && !expectedHash.matches("[0-9a-f]{64}")) {
+        if (expectedHash.isEmpty()) {
+            call.reject("Update hash is required");
+            return;
+        }
+        if (!expectedHash.matches("[0-9a-f]{64}")) {
             call.reject("Update hash has an invalid format");
             return;
         }
@@ -124,7 +129,7 @@ public class AppUpdateBridgePlugin extends Plugin {
                 }
 
                 String actualHash = toHex(digest.digest());
-                if (!expectedHash.isEmpty() && !MessageDigest.isEqual(
+                if (!MessageDigest.isEqual(
                         expectedHash.getBytes(StandardCharsets.UTF_8),
                         actualHash.getBytes(StandardCharsets.UTF_8))) {
                     //noinspection ResultOfMethodCallIgnored

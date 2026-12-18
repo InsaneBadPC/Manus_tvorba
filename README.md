@@ -1,13 +1,23 @@
 # Orin – operační asistent
 
-Aplikace i její hlavní asistent se jmenují **Orin**.
+Aplikace i její hlavní asistent se jmenují **Orin**. Klient je React + Vite +
+Capacitor (Android APK), úložiště paměti je lokální `agent-memory/` modul pro
+Termux. Manus serverový template byl z projektu odstraněn; webový build je
+čistě statický.
 
-React / Express / tRPC / Drizzle starter, adapted from the Sandbox web-db-user template.
+## Příkazy
 
-- `pnpm dev`: development server; honors `PORT` (default 3000).
-- `pnpm build` / `pnpm start`: build and serve `dist/index.js` and `dist/public/`.
-- `pnpm db:migrate`: apply checked-in migrations. `pnpm db:push`: generate and apply new schema changes.
-- `pnpm check` / `pnpm test`: types and application tests.
+- `pnpm dev` – Vite dev server (`PORT`, výchozí 3000).
+- `pnpm build` – statický web build do `dist/public/`.
+- `pnpm preview` – náhled produkčního web buildu.
+- `pnpm check` / `pnpm test` – TypeScript a testy.
+- Android: po `pnpm build` spusť `npx cap sync android` a `./gradlew assembleRelease` v `android/`.
+
+Na Termuxu (arm64) výchozí `pnpm build` může selhat na chybějící nativní
+`lightningcss.android-arm64` z Tailwindu 4; použij
+`pnpm exec vite build --config vite.browser.config.ts` (bez Tailwind pluginu).
+Testy mohou vyžadovat
+`ESBUILD_BINARY_PATH=$PWD/node_modules/.pnpm/@esbuild+android-arm64@0.21.5/node_modules/@esbuild/android-arm64/bin/esbuild`.
 
 ## Lokální paměť a asistent
 
@@ -23,8 +33,7 @@ node agent-memory/src/cli.ts ui --project manus_tvorba
 
 Architektura je v `docs/memory-architecture.md`, asistent a samoučení v `docs/memory-phase2.md`, konfigurace v `docs/memory-config.md`.
 
-Start with the Webdev skill's default-template guide. Platform login, storage, payments and service contracts live in its shared references; read the relevant capability before extending its helper.
+## Bezpečnost a Termux
 
-`server/_core/publicConfig.ts` exposes only named public runtime values. Private keys stay server-side. The platform serves managed `/manus-storage/` assets; the application does not register a second proxy.
-
-Platform configuration is readable and editable through `webdev.config`. Default settings are initial values, not enforced constraints. The agent may modify the files, commands and configuration or follow the flexible guide for another stack.
+Termux setup a bezpečnostní pravidla jsou v `TERMUX-SETUP.md` a `SECURITY.md`.
+Aktuální stav projektu a otevřená rizika jsou v `AUDIT.md`.

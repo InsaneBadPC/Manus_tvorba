@@ -1,5 +1,7 @@
 package ai.insane.orin;
 
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -16,15 +18,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 /**
  * Native boundary for the real Termux runtime.
  * Termux must be installed separately and configured with allow-external-apps=true.
  * The app manifest requests com.termux.permission.RUN_COMMAND.
  *
- * Commands are intentionally not prefix-allowlisted: the product runs user
- * supplied CLI agents. Instead the boundary enforces a size limit, an execution
- * timeout, a bounded output and the Termux permission.
+ * Commands are not prefix-allowlisted because the product runs user supplied
+ * CLI agents. Risky commands show a native confirmation dialog, and the bridge
+ * enforces a command size limit, an execution timeout that terminates the
+ * process group, bounded output and the Termux permission.
  */
 @CapacitorPlugin(name = "TermuxBridge")
 public class TermuxBridgePlugin extends Plugin {
@@ -34,7 +38,15 @@ public class TermuxBridgePlugin extends Plugin {
     private static final String TERMUX_PERMISSION = "com.termux.permission.RUN_COMMAND";
     private static final AtomicInteger NEXT_ID = new AtomicInteger(1000);
     private static final Map<Integer, PluginCall> CALLS = new ConcurrentHashMap<>();
+    private static final Map<Integer, Runnable> TIMEOUTS = new ConcurrentHashMap<>();
     private static final Handler TIMEOUT_HANDLER = new Handler(Looper.getMainLooper());
+    private static final Pattern RISKY_COMMAND = Pattern.compile(
+        "(^|[;&|()\\s])rm(\\s|$)|\\bgit\\s+push\\b|\\bgit\\s+reset\\s+--hard\\b|\\bgit\\s+clean\\s+-[a-zA-Z]*f|" +
+        "\\bsudo\\b|(^|[;&|()\\s])su(\\s|$)|\\bdd\\s+if=|\\bmkfs\\b|\\bchmod\\s+-R\\s+777\\b|\\bchown\\s+-R\\b|" +
+        "\\bpkill\\b|\\bkillall\\b|\\bpm\\s+uninstall\\b|\\bsettings\\s+put\\b|" +
+        "(\\bcurl\\b|\\bwget\\b)[^|;&|]*\\|\\s*(ba)?sh\\b|[>]\\s*/dev/",
+        Pattern.CASE_INSENSITIVE
+    );
 
     @PluginMethod
     public void runCommand(PluginCall call) {
@@ -62,15 +74,50 @@ public class TermuxBridgePlugin extends Plugin {
             return;
         }
 
+        call.setKeepAlive(true);
+        if (isRiskyCommand(command)) {
+            Activity activity = getActivity();
+            if (activity == null) {
+                call.reject("No active activity for confirmation");
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    resolveCancelled(call);
+                    return;
+                }
+                new AlertDialog.Builder(activity)
+                    .setTitle("Potvrdit rizikový příkaz")
+                    .setMessage("Orin chce v Termuxu spustit:\n\n" + preview(command))
+                    .setPositiveButton("Spustit", (dialog, which) -> dispatchCommand(call, command, cwd, shell))
+                    .setNegativeButton("Zrušit", (dialog, which) -> resolveCancelled(call))
+                    .setOnCancelListener(dialog -> resolveCancelled(call))
+                    .show();
+            });
+            return;
+        }
+        dispatchCommand(call, command, cwd, shell);
+    }
+
+    private void dispatchCommand(PluginCall call, String command, String cwd, String shell) {
         int executionId = NEXT_ID.incrementAndGet();
         CALLS.put(executionId, call);
-        call.setKeepAlive(true);
+
+        String shellBinary = "/data/data/com.termux/files/usr/bin/" + shell;
+        String innerFlag = "bash".equals(shell) ? "-lc" : "-c";
+        String pidFile = "$HOME/.orin/exec-" + executionId + ".pid";
+        String wrapper =
+            "set -m; umask 077; mkdir -p \"$HOME/.orin\"; pidfile=\"$1\"; rm -f \"$pidfile\"; " +
+            "\"$2\" " + innerFlag + " \"$3\" & child=$!; echo \"$child\" > \"$pidfile\"; " +
+            "trap 'rm -f \"$pidfile\"' EXIT; wait \"$child\"; code=$?; rm -f \"$pidfile\"; exit \"$code\"";
 
         Intent intent = new Intent("com.termux.RUN_COMMAND");
         intent.setClassName("com.termux", "com.termux.app.RunCommandService");
-        String binary = "/data/data/com.termux/files/usr/bin/" + shell;
-        intent.putExtra("com.termux.RUN_COMMAND_PATH", binary);
-        intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[]{"bash".equals(shell) ? "-lc" : "-c", command});
+        intent.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+        intent.putExtra(
+            "com.termux.RUN_COMMAND_ARGUMENTS",
+            new String[]{"-lc", wrapper, "orin", pidFile, shellBinary, command}
+        );
         intent.putExtra("com.termux.RUN_COMMAND_WORKDIR", normalizeWorkdir(cwd));
         intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         intent.putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0");
@@ -86,24 +133,56 @@ public class TermuxBridgePlugin extends Plugin {
         PendingIntent pendingIntent = PendingIntent.getBroadcast(getContext(), executionId, resultIntent, flags);
         intent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent);
 
-        TIMEOUT_HANDLER.postDelayed(() -> {
-            PluginCall pending = CALLS.remove(executionId);
-            if (pending == null) return;
+        Runnable timeout = () -> {
+            if (CALLS.remove(executionId) == null) return;
+            TIMEOUTS.remove(executionId);
+            killExecution(executionId);
             JSObject result = new JSObject();
             result.put("ok", false);
             result.put("stdout", "");
             result.put("stderr", "");
             result.put("code", -1);
-            result.put("reason", "Termux command timed out after " + (TIMEOUT_MS / 1000) + "s");
-            pending.resolve(result);
-        }, TIMEOUT_MS);
+            result.put("reason", "Termux command timed out after " + (TIMEOUT_MS / 1000) + "s and was terminated");
+            call.resolve(result);
+        };
+        TIMEOUTS.put(executionId, timeout);
+        TIMEOUT_HANDLER.postDelayed(timeout, TIMEOUT_MS);
 
         try {
             getContext().startService(intent);
         } catch (Exception error) {
             CALLS.remove(executionId);
+            clearTimeout(executionId);
             call.reject("Unable to start Termux", error);
         }
+    }
+
+    private void killExecution(int executionId) {
+        String kill = "pidfile=\"$HOME/.orin/exec-" + executionId + ".pid\"; " +
+            "if [ -f \"$pidfile\" ]; then pid=$(cat \"$pidfile\" 2>/dev/null); " +
+            "if [ -n \"$pid\" ]; then kill -TERM -- -\"$pid\" 2>/dev/null || kill -TERM \"$pid\" 2>/dev/null || true; fi; " +
+            "rm -f \"$pidfile\"; fi";
+        TermuxCommandSender.send(getContext(), kill, null);
+    }
+
+    private void resolveCancelled(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("ok", false);
+        result.put("stdout", "");
+        result.put("stderr", "");
+        result.put("code", -1);
+        result.put("reason", "Rizikový příkaz nebyl potvrzen uživatelem");
+        call.resolve(result);
+    }
+
+    private static boolean isRiskyCommand(String command) {
+        return RISKY_COMMAND.matcher(command).find();
+    }
+
+    private static String preview(String command) {
+        String singleLine = command.replaceAll("\\s+", " ").trim();
+        if (singleLine.length() <= 300) return singleLine;
+        return singleLine.substring(0, 300) + "…";
     }
 
     private boolean isTermuxInstalled() {
@@ -127,7 +206,13 @@ public class TermuxBridgePlugin extends Plugin {
         return value.substring(0, MAX_OUTPUT_CHARS) + "\n… output truncated at " + MAX_OUTPUT_CHARS + " characters";
     }
 
+    private static void clearTimeout(int executionId) {
+        Runnable pending = TIMEOUTS.remove(executionId);
+        if (pending != null) TIMEOUT_HANDLER.removeCallbacks(pending);
+    }
+
     static void resolveCommand(int executionId, String stdout, String stderr, int exitCode, String error) {
+        clearTimeout(executionId);
         PluginCall call = CALLS.remove(executionId);
         if (call == null) return;
         JSObject result = new JSObject();

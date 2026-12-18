@@ -231,6 +231,9 @@ async function callTool(
       const name = requiredString(args, "name");
       const skill = loadSkill(ctx.db, name);
       if (!skill) return toolError(`skill '${name}' not found`);
+      if (skill.manifest.status === "draft" || skill.manifest.status === "disabled") {
+        return toolError(`skill '${name}' is ${skill.manifest.status} and cannot be loaded`);
+      }
       return textResult({
         name: skill.manifest.name,
         description: skill.manifest.description,

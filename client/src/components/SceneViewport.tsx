@@ -73,6 +73,11 @@ function tuneReferenceMaterials(model: THREE.Object3D, renderer: THREE.WebGLRend
 
 export function SceneViewport({ eye = "normal", onPartClick }: { eye?: Eye; onPartClick?: (part: string) => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const onPartClickRef = useRef(onPartClick);
+
+  useEffect(() => {
+    onPartClickRef.current = onPartClick;
+  }, [onPartClick]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -175,7 +180,7 @@ export function SceneViewport({ eye = "normal", onPartClick }: { eye?: Eye; onPa
           materials.forEach((material) => { if ("emissive" in material) (material as THREE.MeshStandardMaterial).emissive.setHex(0x124f80); });
         }
       });
-      onPartClick?.(node.name.replace(/^part_/, ""));
+      onPartClickRef.current?.(node.name.replace(/^part_/, ""));
     };
     const stopClickPropagation = (event: MouseEvent) => event.stopPropagation();
     renderer.domElement.addEventListener("pointerdown", handlePointer);
